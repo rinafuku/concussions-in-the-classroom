@@ -2,7 +2,7 @@
 
 This repository contains the Stata code for a study examining the association between concussions and academic and behavioral outcomes among Hawaii high school student-athletes.
 
-**Data sources:** Hawaii Concussion Awareness Management Program (HCAMP) linked to Hawaii Department of Education P-20 administrative records (demographics, GPA, attendance, disciplinary offenses).
+**Data sources:** Hawaii Concussion Awareness Management Program (HCAMP) linked to Hawaii Data eXchange Partnership DOE administrative records (demographics, GPA, attendance, etc).
 
 ---
 
@@ -20,7 +20,7 @@ Output folders (`tables/`, `figures/`) are not tracked in this repository.
 
 ## Data
 
-The raw data files are not included in this repository. Access to the HCAMP and Hawaii DOE P-20 data requires approval from the relevant data custodians.
+The raw data files are not included in this repository. Access to the HCAMP and Hawaii DOE P-20 data requires approval from the relevant data custodians. 
 
 Expected raw data files (place in `Data/raw_data/`):
 - `DXP1027_HCAMP_Table0-Matched Participant Data_2010-2024.csv`
