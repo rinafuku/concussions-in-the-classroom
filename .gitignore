@@ -12,7 +12,6 @@ raw_data/
 # ============================================================
 tables/
 figures/
-Codes for Figures/
 HCAMP_desc/
 literature/
 data_dictionary/
@@ -35,12 +34,13 @@ run_analysis.do
 sumstats_all_onepage1.tex
 
 # ============================================================
-# Old code files — only data_cleaning.do and data_analysis.do
-# are tracked in code/
+# Code: only the numbered pipeline scripts in code/ are tracked
 # ============================================================
 code/*
-!code/data_cleaning.do
-!code/data_analysis.do
+!code/[0-9][0-9]_*.do
+
+# Superseded files (kept locally for reference, not tracked)
+old_versions/
 
 # ============================================================
 # macOS system files
@@ -48,3 +48,13 @@ code/*
 .DS_Store
 Icon
 Icon?
+
+# ============================================================
+# Private project files (never public)
+# ============================================================
+journal_submissions/
+archive/
+README_internal.md
+*.docx
+*.pdf
+*.md.bak

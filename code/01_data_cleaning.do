@@ -1,19 +1,45 @@
-* ============================================================
-* HCAMP Concussion Study — Unified Data Cleaning
-* ============================================================
-* Inputs:  Data/raw_data/ (HCAMP CSV + P-20 Excel files)
-* Outputs: Data/Processed Data/hcamp_cleaned.dta  (intermediate)
-*          Data/Processed Data/regdata_new.dta     (analysis-ready)
+* ==============================================================================
+* Concussions in the Classroom
+* 01_data_cleaning.do — Build the student x school-year analysis panel
+* ------------------------------------------------------------------------------
+* Purpose : Cleans the HCAMP concussion-test records and the Hawai'i DOE P-20
+*           administrative records (demographics, courses and grades,
+*           attendance, discipline), merges them, and builds the treatment
+*           variables used in every later script. Run this first.
+* Requires: nothing (first script)
+* Input   : Data/raw_data/
+*             DXP1027_HCAMP_Table0-Matched Participant Data_2010-2024.csv  (HCAMP tests)
+*             DXP1027_HCAMP_Table1-Demographics.xlsx                       (P-20)
+*             DXP1027_HCAMP_Table2-Academics.xlsx                          (P-20)
+*             DXP1027_HCAMP_Table2a/2b/2c-Academics (English/Math/Science Courses).xlsx
+*             DXP1027_HCAMP_Table3-Behavioral.xlsx                         (P-20)
+* Output  : Data/Processed Data/hcamp_cleaned.dta  (Part A; one row per student
+*             x school year of HCAMP data: concussion count, sport indicators)
+*           Data/Processed Data/regdata.dta        (Part F; analysis panel)
 *
-* SETUP: Change the path below to your local HCAMP project root.
-*        All file paths in this script are relative to that folder.
+* School-year alignment:
+*   The raw HCAMP "sy" field is the CALENDAR year of the test date, while
+*   P-20 "sy" is the SPRING year of the school year (2011 = 2010-11). This
+*   script recodes the HCAMP year from the test date so the two match:
+*     Jul-Dec test -> sy = calendar year + 1
+*     Jan-Jun test -> sy = calendar year
+*
+* The HCAMP self-reported ADHD, autism and dyslexia items are not used: the
+* ADHD question was dropped from later versions of the test, and answers to
+* all three are often skipped or inconsistent across a student's tests.
+* ==============================================================================
+
+* Project root: set in 00_master.do (see README). To run this script on its
+* own, first run:  global root "/path/to/project"
+if `"$root"' == "" {
+    display as error "Set the project root first:  global root " `"""' "/path/to/project" `"""'
+    exit 198
+}
+cd "$root"
+
+
 * ============================================================
-
-cd "YOUR_HCAMP_PATH_HERE"
-
-
-* ============================================================
-* PART A: HCAMP DATA CLEANING
+* PART A: HCAMP DATA CLEANING  -> saves Data/Processed Data/hcamp_cleaned.dta
 * ============================================================
 
 import delimited "Data/raw_data/DXP1027_HCAMP_Table0-Matched Participant Data_2010-2024.csv", clear
@@ -46,11 +72,6 @@ gen Baseball     = (usercurrentsport == "Baseball")
 label variable track_field  "Track and Field"
 label variable martial_arts "Martial Arts"
 
-* --- Health dummies ---
-gen ADHD     = (addadhd  == "Yes")
-gen AUT      = (autism   == "Yes")
-gen Dyslexia = (dyslexia == "Yes")
-label variable AUT "Autism"
 
 * --- Parse test date ---
 gen strL td_clean = strtrim(testdate)
@@ -65,6 +86,16 @@ replace yy = yy + 1900 if inrange(yy, 60, 99)
 gen int    test_date  = mdy(mm, dd, yy)
 gen double testdate_d = date(testdate, "MDY")
 format %td test_date testdate_d
+
+* --- Re-align HCAMP year to the P-20 school year (spring year); see header ---
+gen int sy_hcamp_raw = sy
+replace sy = yy + 1 if inrange(mm, 7, 12) & !missing(yy)
+replace sy = yy     if inrange(mm, 1, 6)  & !missing(yy)
+gen int sy_shift = sy - sy_hcamp_raw
+di _n "=== Change in HCAMP year after re-alignment (all tests) ==="
+tab sy_shift, missing
+tab mm sy_shift, missing
+drop sy_shift
 
 * One test per student per day
 bysort research_id test_date: keep if _n == 1
@@ -88,15 +119,14 @@ rename usernumberofconcussions total_concussions
 * Keep only analysis-relevant variables
 keep research_id sy sy_concussions total_concussions ///
      Wrestling Volleyball track_field martial_arts Tennis Swimming ///
-     Softball Soccer Paddling Football Cheerleading Basketball Baseball ///
-     ADHD AUT Dyslexia
+     Softball Soccer Paddling Football Cheerleading Basketball Baseball
 
 sort research_id sy
 save "Data/Processed Data/hcamp_cleaned.dta", replace
 
 
 * ============================================================
-* PART B: P-20 DATA CLEANING
+* PART B: P-20 DATA CLEANING  (subject GPAs, AP flags, demographics, behavior)
 * ============================================================
 
 * --- Demographics ---
@@ -146,9 +176,22 @@ replace number_sci = . if inlist(upper(trim(Grade)), "I", "S", "U")
 destring CreditsEarned, replace force
 bysort RESEARCH_ID SY: gen gradepoint_sci = number_sci * CreditsEarned
 format RESEARCH_ID %15.0f
-bysort RESEARCH_ID SY: egen double total_gradepts_sci  = total(gradepoint_sci)
-bysort RESEARCH_ID SY: egen double total_creditpts_sci = total(CreditsEarned)
-gen double sci_gpa = total_gradepts_sci / total_creditpts_sci
+* Subject GPA: weighted by credits ATTEMPTED so F grades count as 0.0, over
+* letter-graded courses (A-F) only, so S/U/I courses add neither points nor
+* credits. A student who failed every course in the subject gets 0.0.
+destring CreditsAttempted, replace force
+gen double cr_sci  = CreditsAttempted if !missing(number_sci)
+gen double gpfix_sci = number_sci * cr_sci
+bysort RESEARCH_ID SY: egen double total_gradepts_sci  = total(gpfix_sci)
+bysort RESEARCH_ID SY: egen double total_creditpts_sci = total(cr_sci)
+gen double sci_gpa = total_gradepts_sci / total_creditpts_sci if total_creditpts_sci > 0
+* Inputs to core GPA (Part C): all letter-graded courses in the subject,
+* weighted by credits earned. S/U/I grades and missing credits are excluded.
+gen double agp_sci = number_sci * CreditsEarned
+gen double ace_sci = CreditsEarned if !missing(agp_sci)
+bysort RESEARCH_ID SY: egen double ann_gp_sci = total(agp_sci)
+bysort RESEARCH_ID SY: egen double ann_ce_sci = total(ace_sci)
+bysort RESEARCH_ID SY: egen int    ann_n_sci  = count(agp_sci)
 rename (RESEARCH_ID SY CreditsEarned) (research_id sy CreditsEarned_sci)
 * AP indicator — flag any AP course, then collapse to student-year max
 gen strL title_u = upper(TitleStnd)
@@ -159,7 +202,7 @@ replace AP_sci = 1 if substr(title_u,1,3) == "AP "  | substr(title_u,1,3) == "AP
                     | strpos(title_u, "(AP)")         | strpos(title_u, " AP)")
 replace AP_sci = 1 if strpos(title_u, "PRE-AP") | strpos(title_u, "PRE AP")
 bysort research_id sy: egen AP_sci_any = max(AP_sci)
-keep research_id sy sci_gpa gradepoint_sci CreditsEarned_sci AP_sci_any
+keep research_id sy sci_gpa gradepoint_sci CreditsEarned_sci AP_sci_any ann_gp_sci ann_ce_sci ann_n_sci
 format research_id %15.0f
 bysort research_id sy: keep if _n == 1
 sort research_id sy
@@ -182,9 +225,22 @@ replace number_math = . if inlist(upper(trim(Grade)), "I", "S", "U")
 destring CreditsEarned, replace force
 bysort RESEARCH_ID SY: gen gradepoint_math = number_math * CreditsEarned
 format RESEARCH_ID %15.0f
-bysort RESEARCH_ID SY: egen double total_gradepts_math  = total(gradepoint_math)
-bysort RESEARCH_ID SY: egen double total_creditpts_math = total(CreditsEarned)
-gen double math_gpa = total_gradepts_math / total_creditpts_math
+* Subject GPA: weighted by credits ATTEMPTED so F grades count as 0.0, over
+* letter-graded courses (A-F) only, so S/U/I courses add neither points nor
+* credits. A student who failed every course in the subject gets 0.0.
+destring CreditsAttempted, replace force
+gen double cr_math  = CreditsAttempted if !missing(number_math)
+gen double gpfix_math = number_math * cr_math
+bysort RESEARCH_ID SY: egen double total_gradepts_math  = total(gpfix_math)
+bysort RESEARCH_ID SY: egen double total_creditpts_math = total(cr_math)
+gen double math_gpa = total_gradepts_math / total_creditpts_math if total_creditpts_math > 0
+* Inputs to core GPA (Part C): all letter-graded courses in the subject,
+* weighted by credits earned. S/U/I grades and missing credits are excluded.
+gen double agp_math = number_math * CreditsEarned
+gen double ace_math = CreditsEarned if !missing(agp_math)
+bysort RESEARCH_ID SY: egen double ann_gp_math = total(agp_math)
+bysort RESEARCH_ID SY: egen double ann_ce_math = total(ace_math)
+bysort RESEARCH_ID SY: egen int    ann_n_math  = count(agp_math)
 rename (RESEARCH_ID SY CreditsEarned) (research_id sy CreditsEarned_math)
 * AP indicator — flag any AP course, then collapse to student-year max
 gen strL title_u = upper(TitleStnd)
@@ -195,7 +251,7 @@ replace AP_math = 1 if substr(title_u,1,3) == "AP "  | substr(title_u,1,3) == "A
                      | strpos(title_u, "(AP)")         | strpos(title_u, " AP)")
 replace AP_math = 1 if strpos(title_u, "PRE-AP") | strpos(title_u, "PRE AP")
 bysort research_id sy: egen AP_math_any = max(AP_math)
-keep research_id sy math_gpa gradepoint_math CreditsEarned_math AP_math_any
+keep research_id sy math_gpa gradepoint_math CreditsEarned_math AP_math_any ann_gp_math ann_ce_math ann_n_math
 format research_id %15.0f
 bysort research_id sy: keep if _n == 1
 sort research_id sy
@@ -219,9 +275,22 @@ replace number_eng = . if inlist(upper(trim(Grade)), "I", "S", "U")
 destring CreditsEarned, replace force
 bysort RESEARCH_ID SY: gen gradepoint_eng = number_eng * CreditsEarned
 format RESEARCH_ID %15.0f
-bysort RESEARCH_ID SY: egen double total_gradepts_eng  = total(gradepoint_eng)
-bysort RESEARCH_ID SY: egen double total_creditpts_eng = total(CreditsEarned)
-gen double eng_gpa = total_gradepts_eng / total_creditpts_eng
+* Subject GPA: weighted by credits ATTEMPTED so F grades count as 0.0, over
+* letter-graded courses (A-F) only, so S/U/I courses add neither points nor
+* credits. A student who failed every course in the subject gets 0.0.
+destring CreditsAttempted, replace force
+gen double cr_eng  = CreditsAttempted if !missing(number_eng)
+gen double gpfix_eng = number_eng * cr_eng
+bysort RESEARCH_ID SY: egen double total_gradepts_eng  = total(gpfix_eng)
+bysort RESEARCH_ID SY: egen double total_creditpts_eng = total(cr_eng)
+gen double eng_gpa = total_gradepts_eng / total_creditpts_eng if total_creditpts_eng > 0
+* Inputs to core GPA (Part C): all letter-graded courses in the subject,
+* weighted by credits earned. S/U/I grades and missing credits are excluded.
+gen double agp_eng = number_eng * CreditsEarned
+gen double ace_eng = CreditsEarned if !missing(agp_eng)
+bysort RESEARCH_ID SY: egen double ann_gp_eng = total(agp_eng)
+bysort RESEARCH_ID SY: egen double ann_ce_eng = total(ace_eng)
+bysort RESEARCH_ID SY: egen int    ann_n_eng  = count(agp_eng)
 rename (RESEARCH_ID SY CreditsEarned) (research_id sy CreditsEarned_eng)
 * AP indicator — flag any AP course, then collapse to student-year max
 gen strL title_u = upper(TitleStnd)
@@ -232,7 +301,7 @@ replace AP_eng = 1 if substr(title_u,1,3) == "AP "  | substr(title_u,1,3) == "AP
                     | strpos(title_u, "(AP)")         | strpos(title_u, " AP)")
 replace AP_eng = 1 if strpos(title_u, "PRE-AP") | strpos(title_u, "PRE AP")
 bysort research_id sy: egen AP_eng_any = max(AP_eng)
-keep research_id sy eng_gpa gradepoint_eng CreditsEarned_eng AP_eng_any
+keep research_id sy eng_gpa gradepoint_eng CreditsEarned_eng AP_eng_any ann_gp_eng ann_ce_eng ann_n_eng
 format research_id %15.0f
 bysort research_id sy: keep if _n == 1
 sort research_id sy
@@ -247,12 +316,16 @@ save `temp_English'
 * PART C: COMBINE SUBJECT FILES AND CLEAN DEMOGRAPHICS
 * ============================================================
 
-* --- Combined annual GPA ---
-bysort research_id sy: egen double total_gradepts  = ///
-    total(gradepoint_sci + gradepoint_math + gradepoint_eng)
-bysort research_id sy: egen double total_creditpts = ///
-    total(CreditsEarned_sci + CreditsEarned_math + CreditsEarned_eng)
-gen double annual_gpa = total_gradepts / total_creditpts
+* --- Core GPA (variable annual_gpa) ---
+* Average over all letter-graded science, math and English courses in the
+* school year, weighted by credits earned. Defined only when the student has
+* at least one letter-graded course in each of the three subjects that year.
+gen byte core3 = ann_n_sci > 0 & ann_n_math > 0 & ann_n_eng > 0 ///
+    & !missing(ann_n_sci, ann_n_math, ann_n_eng)
+gen double total_gradepts  = cond(core3, ann_gp_sci + ann_gp_math + ann_gp_eng, 0)
+gen double total_creditpts = cond(core3, ann_ce_sci + ann_ce_math + ann_ce_eng, 0)
+gen double annual_gpa = total_gradepts / total_creditpts if total_creditpts > 0
+drop core3 ann_gp_* ann_ce_* ann_n_*
 
 * --- AP: 1 if student took any AP course in any subject that year ---
 gen byte AP = max(AP_sci_any, AP_math_any, AP_eng_any)
@@ -311,10 +384,12 @@ sort research_id sy
 
 
 * ============================================================
-* PART D: MERGE IN HCAMP DATA
+* PART D: MERGE IN HCAMP DATA  (P-20 rows kept; HCAMP-only rows dropped)
 * ============================================================
 
 merge 1:1 research_id sy using "Data/Processed Data/hcamp_cleaned.dta"
+di _n "=== Diagnostic: P-20 x HCAMP merge (2 = HCAMP-only, dropped) ==="
+tab _merge
 drop if _merge == 2   // drop HCAMP-only rows (pre-HS years with no P-20 record)
 drop _merge
 
@@ -328,7 +403,7 @@ replace sy_concussions = 0 if missing(sy_concussions)
 
 foreach v in Wrestling Volleyball Tennis Swimming Softball Soccer Paddling ///
              Football Cheerleading Basketball Baseball martial_arts track_field ///
-             ADHD AUT Dyslexia ELLStatus SPEDStatus econ_disadvantaged {
+             ELLStatus SPEDStatus econ_disadvantaged {
     replace `v' = 0 if missing(`v')
 }
 
@@ -336,7 +411,7 @@ sort research_id sy
 
 
 * ============================================================
-* PART E: ADDITIONAL CLEANING (Rachel's edits)
+* PART E: SAMPLE RESTRICTIONS AND DERIVED OUTCOMES
 * ============================================================
 
 * Drop students observed for more than 6 school years
@@ -361,7 +436,7 @@ drop gradepoint_sci gradepoint_math gradepoint_eng          ///
 * VARIABLE LABELS
 * ============================================================
 
-label var sy               "School year (start year)"
+label var sy               "School year (spring year; 2011 = 2010-11)"
 label var annual_gpa       "Annual GPA"
 label var math_gpa         "Math GPA"
 label var eng_gpa          "English GPA"
@@ -379,9 +454,6 @@ label var male             "Male"
 label var econ_disadvantaged "Economically disadvantaged"
 label var ELLStatus        "English Language Learner"
 label var SPEDStatus       "Special Education"
-label var ADHD             "ADHD"
-label var AUT              "Autism"
-label var Dyslexia         "Dyslexia"
 label var age              "Age (school year - birth year)"
 label var SCHOOL_CODE      "School code"
 label var track_field      "Track and Field"
@@ -391,7 +463,12 @@ sort research_id sy
 
 
 * ============================================================
-* PART F: TREATMENT VARIABLE CONSTRUCTION
+* PART F: TREATMENT VARIABLES  -> saves Data/Processed Data/regdata.dta
+*   g, g2            first / second concussion school year (0 = never)
+*   ever_treated(2)  analysis samples for the CS DiD (1+ / 2+ concussions)
+*   sy_conc_lag      concussions in the previous school year (IDFE models)
+*   ELLStatus_bl / SPEDStatus_bl  ELL / SPED in first observed year (CS DiD)
+*   gr10 / gr11      grade-level indicators (9th omitted; CS DiD controls)
 * ============================================================
 
 * ---- 1+ Concussions ----
@@ -442,13 +519,36 @@ gen t = g - sy
 drop if t < -9 & g > 0
 drop if t > 6
 
-* Drop cohort with insufficient overlap that distorts regression estimates
-drop if g == 2013 & sy == 2012
-
 
 * ---- Create Lagged Concussion Variable ----
 xtset research_id sy
 
 gen sy_conc_lag = L1.sy_concussions
 
-save "Data/Processed Data/regdata_new.dta", replace
+* ---- Baseline ELL / SPED status (CS DiD controls) ----
+* Value in the student's FIRST observed school year in the panel, held fixed
+* for all of that student's years.
+bysort research_id (sy): gen byte ELLStatus_bl  = ELLStatus[1]
+bysort research_id (sy): gen byte SPEDStatus_bl = SPEDStatus[1]
+label var ELLStatus_bl  "English language learner, first year observed"
+label var SPEDStatus_bl "Special education, first year observed"
+
+* ---- Grade-level indicators (CS DiD controls) ----
+* Year-varying. csdid holds covariates at their base-year (t-1) value, so in
+* the CS DiD these control for the grade the student was in the year before
+* the concussion. Built by hand (9th omitted, no 12th) because base-year
+* grade is never 12; i.GradeLevel adds an all-zero 12th-grade dummy that
+* makes every csdid cell fail.
+gen byte gr10 = (GradeLevel == 10) if !missing(GradeLevel)
+gen byte gr11 = (GradeLevel == 11) if !missing(GradeLevel)
+label var gr10 "10th grade (indicator)"
+label var gr11 "11th grade (indicator)"
+
+di _n "=== Diagnostic: treatment cohorts ==="
+egen _tag = tag(research_id)
+tab g if _tag
+tab g2 if _tag
+tab GradeLevel if sy == g & g > 0
+drop _tag
+
+save "Data/Processed Data/regdata.dta", replace
